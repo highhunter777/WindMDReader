@@ -98,18 +98,16 @@ export function createSaver(): Saver {
     if (!path || !s.editing) return false;
     if (s.draft === s.baseline) return false;
 
-    useStore.getState().setSaving(true);
+    s.patchTab(path, { saving: true, saveError: '' });
     const snapshot = s.draft;
     try {
       const b = await getBackend();
       await b.writeFile(path, snapshot);
-      const st = useStore.getState();
-      // 保存期间用户可能已切走:只回写仍指向同一篇的状态
-      if (st.activePath === path) markSaved(snapshot);
-      else useStore.getState().setSaving(false);
+      // 保存期间用户可能已切走:回写发起保存的那一篇,不动当前激活标签
+      markSaved(snapshot, path);
       return true;
     } catch (e) {
-      useStore.getState().setSaveError(errMsg(e));
+      useStore.getState().patchTab(path, { saveError: errMsg(e), saving: false });
       return false;
     }
   };
@@ -149,22 +147,6 @@ export function createSaver(): Saver {
       await save();
     },
   };
-}
-
-/**
- * 切换文档前把旧文档的草稿写回它自己的路径。
- *
- * 不能复用 `save()`:它读的是 store 里**当前**的 draft,而调用点已经换成
- * 新文档了。这里显式带上目标路径与内容,写的是「离开时那篇」。
- * 失败只记日志 —— 用户已经在看新文档,再用弹窗打断不合适;
- * 草稿本身还在 localStorage 之外的内存里,下条消息会提示。
- */
-export async function flushPathTo(path: string, content: string): Promise<void> {
-  try {
-    await (await getBackend()).writeFile(path, content);
-  } catch (e) {
-    console.error('切换文档前保存失败', path, e);
-  }
 }
 
 /** 全局单例:编辑态只有一个保存器,避免多个定时器互相覆盖 */

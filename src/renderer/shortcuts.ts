@@ -23,6 +23,9 @@ export type ShortcutAction =
   | 'zoom-reset'
   | 'export-menu'
   | 'open-settings'
+  | 'close-tab'
+  | 'next-tab'
+  | 'prev-tab'
   | 'scroll-down'
   | 'scroll-up'
   | 'scroll-top'
@@ -55,6 +58,9 @@ export const DEFAULT_BINDINGS: Record<ShortcutAction, string> = {
   'zoom-reset': 'ctrl+0',
   'export-menu': 'ctrl+p',
   'open-settings': 'ctrl+,',
+  'close-tab': 'ctrl+w',
+  'next-tab': 'ctrl+tab',
+  'prev-tab': 'ctrl+shift+tab',
   'scroll-down': 'j',
   'scroll-up': 'k',
   'scroll-top': 'g g',
@@ -75,6 +81,9 @@ export const ACTION_META: Record<ShortcutAction, ActionMeta> = {
   'toggle-sidebar': { name: '侧栏(文件树)', group: '文件与面板' },
   'toggle-toc': { name: '右侧面板(大纲/双链/标签)', group: '文件与面板' },
   'open-settings': { name: '设置', group: '文件与面板', hint: '改键 / 在线翻译' },
+  'close-tab': { name: '关闭当前标签', group: '文件与面板' },
+  'next-tab': { name: '下一个标签', group: '文件与面板' },
+  'prev-tab': { name: '上一个标签', group: '文件与面板' },
   'scroll-down': { name: '向下滚动', group: '阅读导航' },
   'scroll-up': { name: '向上滚动', group: '阅读导航' },
   'scroll-top': { name: '回到顶部', group: '阅读导航' },
@@ -101,6 +110,9 @@ export const ACTION_ORDER: ShortcutAction[] = [
   'toggle-sidebar',
   'toggle-toc',
   'open-settings',
+  'close-tab',
+  'next-tab',
+  'prev-tab',
   'scroll-down',
   'scroll-up',
   'scroll-top',

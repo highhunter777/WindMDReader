@@ -5,11 +5,10 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
-import { useStore } from '../src/store';
+import { useStore, type TabPatch } from '../src/store';
 import { DEFAULT_BINDINGS, migrateBindings } from '../src/renderer/shortcuts';
 import { __resetSaver } from '../src/editor/session';
 import { startEditing } from '../src/editor/actions';
-import { __resetEditingGuards } from '../src/editor/lifecycle';
 
 const NL = String.fromCharCode(10);
 const DOC = `# 标题${NL}${NL}正文${NL}`;
@@ -61,14 +60,17 @@ vi.mock('../src/ipc', () => {
 beforeEach(() => {
   writes.length = 0;
   __resetSaver();
-  __resetEditingGuards();
   useStore.setState({
-    activePath: 'a.md',
-    content: DOC,
-    draft: DOC,
-    previewSource: DOC,
-    baseline: DOC,
+    tabs: [],
+    tabDialog: null,
+    activePath: null,
+    content: '',
+    meta: null,
+    headings: [],
     editing: false,
+    draft: '',
+    previewSource: '',
+    baseline: '',
     dirty: false,
     saving: false,
     saveError: '',
@@ -79,6 +81,7 @@ beforeEach(() => {
     findOpen: false,
     bindings: { ...DEFAULT_BINDINGS },
   });
+  useStore.getState().openDoc('a.md', DOC, null);
 });
 
 afterEach(() => {
@@ -153,24 +156,28 @@ describe('App — Ctrl+E 进出编辑', () => {
   });
 });
 
-describe('App — 切换文档前的草稿保护', () => {
-  /* 守卫由 startEditing 安装(只在编辑过之后才需要),所以这里显式进入编辑态,
-     不能靠 setState 直接置 editing —— 那会绕过守卫的安装,测出假绿。 */
-  const enterEditing = (patch: Record<string, unknown> = {}) => {
+describe('App — 多标签下的草稿保护', () => {
+  const enterEditing = (patch: TabPatch = {}) => {
     act(() => startEditing());
-    act(() => useStore.setState(patch));
+    act(() => useStore.getState().patchActive(patch));
   };
 
-  it('有未保存改动时切走 → 写回原路径', async () => {
+  it('有未保存改动时打开新文档:旧标签草稿与脏标记保留,不静默写盘', async () => {
     enterEditing({ draft: '# 旧文档改过', dirty: true });
     render(<App />);
     act(() => {
       useStore.getState().openDoc('b.md', '# 新文档', null);
     });
-    await waitFor(() => expect(writes).toEqual([{ path: 'a.md', content: '# 旧文档改过' }]));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(writes).toHaveLength(0);
+    const s = useStore.getState();
+    expect(s.activePath).toBe('b.md');
+    const old = s.tabs.find((t) => t.path === 'a.md');
+    expect(old?.draft).toBe('# 旧文档改过');
+    expect(old?.dirty).toBe(true);
   });
 
-  it('无改动时切走不产生写入', async () => {
+  it('无改动时打开新文档不产生写入', async () => {
     enterEditing({ draft: DOC, dirty: false });
     render(<App />);
     act(() => {
@@ -180,7 +187,7 @@ describe('App — 切换文档前的草稿保护', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('切文档会把草稿与基准重置成新文档内容', () => {
+  it('打开新文档会新建标签并进入阅读态,旧标签状态保留', () => {
     enterEditing({ draft: 'dirty', dirty: true });
     act(() => {
       useStore.getState().openDoc('c.md', '# c', null);
@@ -189,8 +196,11 @@ describe('App — 切换文档前的草稿保护', () => {
     expect(s.draft).toBe('# c');
     expect(s.baseline).toBe('# c');
     expect(s.dirty).toBe(false);
-    // 编辑态本身保留(继续写下一篇,不打断动线)
-    expect(s.editing).toBe(true);
+    expect(s.editing).toBe(false);
+    expect(s.tabs.map((t) => t.path)).toEqual(['a.md', 'c.md']);
+    const old = s.tabs.find((t) => t.path === 'a.md');
+    expect(old?.editing).toBe(true);
+    expect(old?.draft).toBe('dirty');
   });
 });
 

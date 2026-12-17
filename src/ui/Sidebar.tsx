@@ -202,12 +202,9 @@ function FileTree() {
       const b = await getBackend();
       await b.renameFile(from, to);
       await refresh(parentDir(from));
-      // 重命名当前打开的文件:跟随新路径重开,保留阅读位置语义
-      if (useStore.getState().activePath === from) {
-        const f = await b.readFile(to);
-        const meta = await b.getMeta(to);
-        useStore.getState().openDoc(f.path, f.content, meta);
-      }
+      // 已打开在标签里的文件跟随新路径(保留草稿/编辑态,不重读覆盖)
+      const meta = await b.getMeta(to).catch(() => null);
+      useStore.getState().renameTabPath(from, to, meta);
       setRenaming(null);
       setError('');
     } catch (e) {
@@ -221,9 +218,8 @@ function FileTree() {
       const b = await getBackend();
       await b.deleteFile(entry.path);
       await refresh(parentDir(entry.path));
-      if (useStore.getState().activePath === entry.path) {
-        useStore.getState().openDoc('', '', null);
-      }
+      // 文件已删除:对应标签直接关闭(无需再确认保存)
+      useStore.getState().closeTab(entry.path);
       setConfirmDelete(null);
       setMenu(null);
       setError('');
@@ -605,9 +601,13 @@ function StarredPanel() {
 
   const unstar = async (m: DocumentMeta) => {
     await (await getBackend()).setMeta(m.path, { starred: false });
-    useStore.setState((s) =>
-      s.meta && s.meta.path === m.path ? { meta: { ...s.meta, starred: false } } : {},
-    );
+    const s = useStore.getState();
+    if (s.meta && s.meta.path === m.path) {
+      s.setMeta({ ...s.meta, starred: false });
+    } else {
+      const tab = s.tabs.find((t) => t.path === m.path);
+      if (tab?.meta) s.patchTab(m.path, { meta: { ...tab.meta, starred: false } });
+    }
     await load();
   };
 

@@ -45,6 +45,35 @@ export function Viewer() {
   const editing = useStore((s) => s.editing);
   const setHeadings = useStore((s) => s.setHeadings);
   const setRenderMs = useStore((s) => s.setRenderMs);
+  const tocObserverRef = useRef<IntersectionObserver | null>(null);
+  /** 每篇文档各自的滚动位置(会话内精确恢复;百分比同步落库供重启后用) */
+  const positions = useRef<Map<string, DocScrollPos>>(new Map());
+
+  /** 正文挂载完成后建立大纲高亮观察器(正文异步清洗,早于挂载查节点会落空) */
+  const observeHeadings = () => {
+    tocObserverRef.current?.disconnect();
+    const el = containerRef.current;
+    const headings = useStore.getState().headings;
+    if (!el || !headings.length) return;
+    const byId = new Map<string, HTMLElement>();
+    el.querySelectorAll<HTMLElement>('[id]').forEach((node) => byId.set(node.id, node));
+    const els = headings
+      .map((h) => byId.get(h.id))
+      .filter((e): e is HTMLElement => !!e);
+    if (!els.length) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            document.dispatchEvent(new CustomEvent('windmd:active-heading', { detail: entry.target.id }));
+          }
+        }
+      },
+      { rootMargin: '-10% 0px -80% 0px' },
+    );
+    els.forEach((e) => io.observe(e));
+    tocObserverRef.current = io;
+  };
 
   /* --- 渲染 --- */
   useEffect(() => {
@@ -83,10 +112,12 @@ export function Viewer() {
         requestAnimationFrame(apply);
         timer = window.setTimeout(apply, 300);
       }
+      observeHeadings();
     });
     return () => {
       cleanup();
       window.clearTimeout(timer);
+      tocObserverRef.current?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, activePath, editing]);
@@ -96,8 +127,11 @@ export function Viewer() {
     const el = containerRef.current;
     if (!el || editing) return;
     const { html } = renderMarkdown(content);
-    const cleanup = mountRendered(el, html, themeToShiki(theme));
-    return cleanup;
+    const cleanup = mountRendered(el, html, themeToShiki(theme), () => observeHeadings());
+    return () => {
+      cleanup();
+      tocObserverRef.current?.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
 
@@ -124,33 +158,7 @@ export function Viewer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, activePath, focusLine, typewriter, editing]);
 
-  /* --- TOC 滚动高亮 --- */
-  const activeId = useRef<string | null>(null);
-  /** 每篇文档各自的滚动位置(会话内精确恢复;百分比同步落库供重启后用) */
-  const positions = useRef<Map<string, DocScrollPos>>(new Map());
-  useEffect(() => {
-    const headings = useStore.getState().headings;
-    if (!headings.length) return;
-    const els = headings
-      .map((h) => document.getElementById(h.id))
-      .filter((e): e is HTMLElement => !!e);
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) {
-            activeId.current = e.target.id;
-            document.dispatchEvent(new CustomEvent('windmd:active-heading', { detail: e.target.id }));
-          }
-        }
-      },
-      { rootMargin: '-10% 0px -80% 0px' },
-    );
-    els.forEach((e) => io.observe(e));
-    return () => io.disconnect();
-  }, [content, activePath]);
-
-  /* --- 滚动位置记录 + 进度落库(节流) ---
-     独立于 TOC effect:无标题的文档同样要记位置。 */
+  /* --- 滚动位置记录 + 进度落库(节流) --- */
   const lastReport = useRef(0);
   useEffect(() => {
     const scroller = scrollContainer();

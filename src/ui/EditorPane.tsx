@@ -17,6 +17,7 @@ import { mountRendered } from '../renderer/enhance';
 import type { ThemeName } from '../renderer/highlight';
 import { getSaver, previewBudget } from '../editor/session';
 import { refreshPreview, setDraft, startEditing, stopEditing } from '../editor/actions';
+import { recallCaret, rememberCaret } from '../editor/caret';
 import {
   bulletPrefix,
   caretToLine,
@@ -59,12 +60,32 @@ export function EditorPane() {
   const previewRef = useRef<HTMLElement>(null);
   const [manualTick, setManualTick] = useState(0);
   const budget = useMemo(() => previewBudget(draft), [draft]);
+  /** 最近一次挂载对应的文档路径:卸载清理时用它把光标记回正确的那一篇 */
+  const lastPathRef = useRef<string | null>(activePath);
 
-  /* 进入编辑:聚焦并把光标落到可见区域对应的源码行 */
+  const rememberNow = () => {
+    const ta = taRef.current;
+    const path = lastPathRef.current;
+    if (!ta || !path) return;
+    rememberCaret(path, { start: ta.selectionStart, end: ta.selectionEnd, scrollTop: ta.scrollTop });
+  };
+
+  /* 进入编辑 / 切换标签:优先恢复该标签的编辑位置与选区,首次进入再按可见行定位 */
   useEffect(() => {
+    lastPathRef.current = activePath;
     const ta = taRef.current;
     if (!ta) return;
     ta.focus();
+    const saved = activePath ? recallCaret(activePath) : undefined;
+    if (saved) {
+      const len = ta.value.length;
+      const start = Math.min(saved.start, len);
+      const end = Math.min(saved.end, len);
+      ta.setSelectionRange(start, end);
+      selectionRef.current = { start, end };
+      ta.scrollTop = saved.scrollTop;
+      return;
+    }
     const line = visiblePreviewLine();
     if (line > 0) {
       const next = caretToLine({ value: draft, start: ta.selectionStart, end: ta.selectionEnd }, line);
@@ -75,11 +96,29 @@ export function EditorPane() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePath]);
 
+  /* 卸载(切到阅读态标签/退出编辑)时把最后的光标位置记下来 */
+  useEffect(() => {
+    return () => {
+      const ta = taRef.current;
+      const path = lastPathRef.current;
+      if (!ta || !path) return;
+      rememberCaret(path, { start: ta.selectionStart, end: ta.selectionEnd, scrollTop: ta.scrollTop });
+    };
+  }, []);
+
   /* 输入 → 草稿(脏标记/自动保存由 store 与保存器负责) */
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setDraft(e.target.value);
     // 选区信息对格式化命令是必需的,单靠 state 会滞后一帧
     selectionRef.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+    const path = lastPathRef.current;
+    if (path) {
+      rememberCaret(path, {
+        start: e.target.selectionStart,
+        end: e.target.selectionEnd,
+        scrollTop: e.target.scrollTop,
+      });
+    }
   };
 
   /* 选区快照:按键时才读,避免每次光标移动都触发渲染 */
@@ -87,6 +126,7 @@ export function EditorPane() {
   const onSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
     const ta = e.currentTarget;
     selectionRef.current = { start: ta.selectionStart, end: ta.selectionEnd };
+    rememberNow();
   };
 
   /**
@@ -107,6 +147,7 @@ export function EditorPane() {
     ta.setSelectionRange(sel.start, sel.end);
     selectionRef.current = sel;
     revealLine(ta, sel.start);
+    rememberNow();
   }, [draft]);
 
   /** 应用一次编辑命令,并安排选区恢复 */
@@ -118,6 +159,7 @@ export function EditorPane() {
     if (out.value === ta.value) {
       // 内容没变(例如空列表项退出),只需移动光标
       ta.setSelectionRange(out.start, out.end);
+      rememberNow();
       return;
     }
     pendingSel.current = { start: out.start, end: out.end };
@@ -324,7 +366,12 @@ export function EditorPane() {
             className="editor-conflict-btn"
             onClick={() => {
               // 保留我的修改:把磁盘内容作为基准、草稿保持不变,下一次保存即覆盖
-              useStore.setState({ baseline: conflict.incoming, lastWritten: conflict.incoming, dirty: true, conflict: null });
+              useStore.getState().patchActive({
+                baseline: conflict.incoming,
+                lastWritten: conflict.incoming,
+                dirty: true,
+                conflict: null,
+              });
             }}
           >
             保留我的修改
@@ -332,8 +379,7 @@ export function EditorPane() {
           <button
             className="editor-conflict-btn primary"
             onClick={() => {
-              const s = useStore.getState();
-              s.openDoc(s.activePath ?? '', conflict.incoming, s.meta);
+              useStore.getState().reloadActive(conflict.incoming);
               startEditing();
             }}
           >
@@ -391,8 +437,16 @@ export function EditorPane() {
           onChange={onChange}
           onSelect={onSelect}
           onKeyDown={onKeyDown}
-          onKeyUp={followPreview}
-          onClick={followPreview}
+          onKeyUp={() => {
+            followPreview();
+            rememberNow();
+          }}
+          onClick={() => {
+            followPreview();
+            rememberNow();
+          }}
+          onScroll={rememberNow}
+          onBlur={rememberNow}
           style={{ fontSize: `${Math.max(12, fontSize - 2)}px` }}
         />
       </section>

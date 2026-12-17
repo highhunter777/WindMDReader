@@ -39,6 +39,7 @@ export function Outliner() {
 
 function TocPanel() {
   const headings = useStore((s) => s.headings);
+  const activePath = useStore((s) => s.activePath);
   const [activeId, setActiveId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -47,9 +48,29 @@ function TocPanel() {
     return () => document.removeEventListener('windmd:active-heading', handler);
   }, []);
 
+  /* 切换标签后旧标题的激活态不再适用 */
+  useEffect(() => setActiveId(null), [activePath]);
+
   if (!headings.length) return <div className="outliner-empty">当前文档没有标题</div>;
 
   const minLevel = Math.min(...headings.map((h) => h.level));
+
+  /* 目标节点必须点击时现查:正文由异步清洗后挂载,渲染期缓存的 DOM 引用
+     会在挂载前为 null、在重挂载后失效。按 id 属性匹配,避免特殊字符选择器问题 */
+  const jump = (id: string) => {
+    const prose = document.querySelector<HTMLElement>('.main .prose');
+    let target: HTMLElement | null = null;
+    if (prose) {
+      for (const el of prose.querySelectorAll<HTMLElement>('[id]')) {
+        if (el.id === id) {
+          target = el;
+          break;
+        }
+      }
+    }
+    target ??= document.getElementById(id);
+    if (target) scrollToHeading(target);
+  };
 
   return (
     <>
@@ -59,19 +80,13 @@ function TocPanel() {
       </div>
       {headings.map((h) => {
         const indent = h.level - minLevel;
-        const target = document.getElementById(h.id);
         return (
           <div
             key={h.id}
             className={`toc-item lv-${indent} ${activeId === h.id ? 'active' : ''}`}
             style={{ paddingLeft: `${4 + indent * 14}px` }}
           >
-            <button
-              onClick={() => {
-                if (target) scrollToHeading(target);
-              }}
-              title={h.text}
-            >
+            <button onClick={() => jump(h.id)} title={h.text}>
               {h.text}
             </button>
           </div>

@@ -14,10 +14,11 @@
 - 万行文档 < 1s 可交互,10MB 级文件流畅
 
 ### 阅读体验
+- 多标签页:标签栏切换文档,按标签记忆阅读状态 / 编辑草稿 / 光标选区与阅读位置;关闭未保存标签前确认,按库恢复上次打开的标签
 - 焦点行 / 打字机模式 / 字号与阅读宽度调节 / 阅读进度按文档记忆
 - 系统音色朗读(TTS),逐句高亮并跟随视口
 - 划词翻译:内置离线英汉词典(词形还原 / 短语 / 中文反查);在线翻译可选,**默认零网络请求**
-- 21 项快捷键全部可在设置页重新绑定
+- 24 项快捷键全部可在设置页重新绑定
 
 ### 编辑(源码 + 分栏实时预览)
 - `Ctrl+E` 或工具栏铅笔进入分栏:左侧 Markdown 源码,右侧实时预览,分隔条可拖动
@@ -87,16 +88,17 @@ pwsh scripts/bundle-release.ps1      # 打出安装器(NSIS + MSI)
 | `Ctrl+Shift+B` | 右侧面板 | `Shift+G` | 回到底部 |
 | `Ctrl+E` | 进入 / 退出编辑 | `[` / `]` | 上 / 下一个标题 |
 | `Ctrl+Shift+E` | 切换主题 | `Ctrl+S` | 保存(编辑态) |
+| `Ctrl+W` | 关闭当前标签 | `Ctrl+Tab` | 下一个标签 |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 缩小 / 重置字号 | `F` | 焦点行 |
 | `S` | 朗读 | `T` | 打字机 |
-| `Z` `Z` | 专注模式 | | |
+| `Z` `Z` | 专注模式 | `Ctrl+Shift+Tab` | 上一个标签 |
 
 ## 技术栈
 
 - **前端**:Vite 6 · React 18 · TypeScript(strict)· Zustand · Vitest
 - **渲染**:markdown-it · Shiki · KaTeX · Mermaid · DOMPurify
 - **后端**:Tauri 2 · Rust · SQLite(rusqlite bundled,FTS5)· notify(文件监视)
-- **质量基线**:Vitest 575 + cargo test 106 全绿,`cargo clippy` 零告警;首屏资源 349.8KB(350KB 红线内)
+- **质量基线**:Vitest 609 + cargo test 107 全绿,`cargo clippy` 零告警;首屏资源 344.0KB(350KB 红线内)
 
 ## 项目结构
 

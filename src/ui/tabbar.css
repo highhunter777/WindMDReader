@@ -1,0 +1,153 @@
+/* ============================================================
+   文档标签栏(多标签)
+   独立 CSS:随 TabBar 懒加载 chunk 分发,不占首屏样式。
+   ============================================================ */
+
+.tabbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  height: 34px;
+  padding: 0 6px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabbar::-webkit-scrollbar {
+  height: 0;
+}
+
+.doc-tab {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 0 8px 0 12px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.doc-tab:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.doc-tab.active {
+  color: var(--fg);
+  background: var(--bg);
+  border-bottom-color: var(--accent);
+}
+
+.doc-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-tab-dirty {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.doc-tab-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--fg-faint);
+  opacity: 0.7;
+}
+
+.doc-tab-close:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+  opacity: 1;
+}
+
+/* ---------------- 未保存确认弹窗 ---------------- */
+
+.tab-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.tab-dialog {
+  width: min(420px, calc(100vw - 48px));
+  padding: 18px 20px 16px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.tab-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.tab-dialog-text {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+  word-break: break-all;
+}
+
+.tab-dialog-error {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #d9534f;
+}
+
+.tab-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.tab-dialog-actions button {
+  padding: 6px 14px;
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--fg);
+  background: var(--bg);
+}
+
+.tab-dialog-actions button:hover {
+  background: var(--bg-hover);
+}
+
+.tab-dialog-actions button.primary {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.tab-dialog-actions button.primary:hover {
+  filter: brightness(1.06);
+}

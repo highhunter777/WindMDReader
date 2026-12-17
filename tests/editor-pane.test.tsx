@@ -334,3 +334,44 @@ describe('exitEditing — 退出编辑', () => {
     expect(writes).toHaveLength(0);
   });
 });
+
+describe('EditorPane — 多标签独立草稿与光标', () => {
+  const B = '# B\n\nB 正文';
+
+  it('切换标签显示各自草稿,切回时恢复原选区', () => {
+    useStore.setState({
+      tabs: [
+        {
+          path: 'a.md', content: DOC, meta: null, headings: [], editing: true,
+          draft: DOC, previewSource: DOC, baseline: DOC, lastWritten: null,
+          dirty: false, saving: false, saveError: '', savedAt: 0, conflict: null,
+        },
+        {
+          path: 'b.md', content: B, meta: null, headings: [], editing: true,
+          draft: B, previewSource: B, baseline: B, lastWritten: null,
+          dirty: false, saving: false, saveError: '', savedAt: 0, conflict: null,
+        },
+      ],
+      activePath: 'a.md', content: DOC, editing: true, draft: DOC, previewSource: DOC, baseline: DOC,
+      dirty: false, saving: false, saveError: '', conflict: null,
+    });
+    render(<EditorPane />);
+    const ta = input();
+    act(() => {
+      ta.setSelectionRange(2, 4);
+      fireEvent.select(ta);
+    });
+
+    act(() => useStore.getState().switchTab('b.md'));
+    expect(input().value).toBe(B);
+
+    act(() => {
+      input().setSelectionRange(0, 1);
+      fireEvent.select(input());
+    });
+    act(() => useStore.getState().switchTab('a.md'));
+    expect(input().value).toBe(DOC);
+    expect(input().selectionStart).toBe(2);
+    expect(input().selectionEnd).toBe(4);
+  });
+});

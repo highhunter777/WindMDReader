@@ -17,12 +17,15 @@ import {
 import { Toolbar } from './ui/Toolbar';
 import { FindBar } from './ui/FindBar';
 
-import { Sidebar } from './ui/Sidebar';
 import { Viewer } from './ui/Viewer';
 import { Outliner } from './ui/Outliner';
 import { StatusBar } from './ui/StatusBar';
 import { ErrorBoundary } from './ui/ErrorBoundary';
-import { decideExternalChange } from './editor/external';
+
+/** 标签栏懒加载:标签条与弹窗样式随 chunk 分发,不占首屏红线 */
+const TabBar = lazy(() => import('./ui/TabBar'));
+/** 侧栏懒加载:文件树/搜索/收藏体量不小,与标签页改动一起腾出首屏余量 */
+const Sidebar = lazy(() => import('./ui/Sidebar').then((m) => ({ default: m.Sidebar })));
 
 /**
  * 灯箱按需挂载:
@@ -138,40 +141,15 @@ export default function App() {
     return () => unlistener?.();
   }, []);
 
-  /* --- 文件监视 --- */
+  /* --- 文件监视:覆盖所有已打开标签(重载/冲突/改名/删除) --- */
   useEffect(() => {
     let unlistener: (() => void) | undefined;
     void getBackend().then((b) => {
       unlistener = b.onFileChanged((paths) => {
-        const state = useStore.getState();
-        const active = state.activePath;
-        if (!active || !paths.includes(active)) return;
-        void b
-          .readFile(active)
-          .then((f) => {
-            const s2 = useStore.getState();
-            if (s2.activePath !== active) return;
-            if (!s2.editing) {
-              s2.openDoc(f.path, f.content, s2.meta);
-              return;
-            }
-            // 编辑态:区分「自己的保存」与「外部修改」,不能一律重载 ——
-            // 重载会把用户正在写的草稿冲掉。
-            const verdict = decideExternalChange(
-              {
-                draft: s2.draft,
-                baseline: s2.baseline,
-                lastWritten: s2.lastWritten,
-                saving: s2.saving,
-              },
-              f.content,
-            );
-            if (verdict === 'reload') s2.openDoc(f.path, f.content, s2.meta);
-            else if (verdict === 'conflict') s2.setConflict({ incoming: f.content });
-          })
-          .catch(() => {
-            // 文件已在外部被删除/改名:树会随即刷新,正文保持现状即可
-          });
+        // 同步逻辑含多标签读盘与改名匹配,按需加载不进首屏
+        void import('./tabs-sync')
+          .then((m) => m.syncChangedPaths(paths))
+          .catch((e) => console.error('文件变更同步失败', e));
       });
     });
     return () => unlistener?.();
@@ -222,6 +200,22 @@ export default function App() {
         case 'open-settings':
           setSettingsOpen(true);
           break;
+        case 'close-tab': {
+          const path = s.activePath;
+          if (path) void import('./tabs').then((m) => m.requestCloseTab(path));
+          break;
+        }
+        case 'next-tab':
+        case 'prev-tab': {
+          const tabs = s.tabs;
+          if (tabs.length < 2) break;
+          const found = tabs.findIndex((t) => t.path === s.activePath);
+          const idx = found < 0 ? 0 : found;
+          const step = a === 'next-tab' ? 1 : -1;
+          const next = (idx + step + tabs.length) % tabs.length;
+          s.switchTab(tabs[next].path);
+          break;
+        }
         case 'toggle-edit':
           void toggleEditing();
           break;
@@ -278,6 +272,8 @@ export default function App() {
 
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState();
+      // 未保存确认弹窗打开时,只允许弹窗自己处理按键(Esc 取消)
+      if (s.tabDialog) return;
 
       // Esc 始终生效(不参与改键):退出专注/关查找与搜索
       if (e.key === 'Escape') {
@@ -346,14 +342,21 @@ export default function App() {
       <div className="app-body">
         {/* 三个区域各自兜底:一侧崩溃不会把整个应用拖成白屏 */}
         <ErrorBoundary title="文件树加载出错">
-          <Sidebar />
+          <Suspense fallback={null}>
+            <Sidebar />
+          </Suspense>
         </ErrorBoundary>
-        <main className="main">
-          {/* resetKey = 当前文档:渲染管线异常后,切到另一篇即自愈 */}
-          <ErrorBoundary resetKey={activePath ?? ''} title="文档加载出错">
-            <Viewer />
-          </ErrorBoundary>
-        </main>
+        <div className="main-col">
+          <Suspense fallback={null}>
+            <TabBar />
+          </Suspense>
+          <main className="main">
+            {/* resetKey = 当前文档:渲染管线异常后,切到另一篇即自愈 */}
+            <ErrorBoundary resetKey={activePath ?? ''} title="文档加载出错">
+              <Viewer />
+            </ErrorBoundary>
+          </main>
+        </div>
         <ErrorBoundary title="面板加载出错">
           <Outliner />
         </ErrorBoundary>

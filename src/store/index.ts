@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type { DocumentMeta, VaultInfo } from '../types';
 import type { Heading } from '../renderer/markdown';
+import { decideExternalChange } from '../editor/external';
 import {
   ACTION_ORDER,
   DEFAULT_BINDINGS,
@@ -17,9 +18,53 @@ export type ThemeMode = ThemeName | 'system';
 export type PanelTab = 'files' | 'search' | 'starred';
 export type OutlinerTab = 'toc' | 'links' | 'tags';
 
+/** 一个打开标签的完整文档状态(切回标签时原样恢复) */
+export interface DocTab {
+  path: string;
+  content: string;
+  meta: DocumentMeta | null;
+  headings: Heading[];
+  editing: boolean;
+  draft: string;
+  previewSource: string;
+  baseline: string;
+  lastWritten: string | null;
+  dirty: boolean;
+  saving: boolean;
+  saveError: string;
+  savedAt: number;
+  conflict: { incoming: string } | null;
+}
+
+/** 标签/当前文档的字段补丁(不含 path,路径变更走 renameTabPath) */
+export type TabPatch = Partial<Omit<DocTab, 'path'>>;
+
+/** 关闭或切库前,未保存标签的确认弹窗 */
+export interface TabDialogState {
+  mode: 'close' | 'vault';
+  paths: string[];
+  error: string;
+}
+
+export interface SavedTabs {
+  paths: string[];
+  active: string | null;
+}
+
+export interface OpenTabInput {
+  path: string;
+  content: string;
+  meta: DocumentMeta | null;
+}
+
 interface WindMDState {
   /* --- 库 / 文档 --- */
   vault: VaultInfo | null;
+  /** 打开的全部标签(含当前激活标签) */
+  tabs: DocTab[];
+  /** 关闭/切库时等待用户决定的未保存标签确认 */
+  tabDialog: TabDialogState | null;
+  /* 以下文档字段是「当前激活标签」的镜像,组件直接读它们 */
   activePath: string | null;
   content: string;
   meta: DocumentMeta | null;
@@ -100,7 +145,27 @@ interface WindMDState {
 
   /* --- Actions --- */
   setVault(v: VaultInfo | null): void;
+  /** 打开文档:已打开则切到已有标签,否则追加新标签并激活 */
   openDoc(path: string, content: string, meta: DocumentMeta | null): void;
+  /** 切换到已打开的标签 */
+  switchTab(path: string): void;
+  /** 直接关闭标签(不弹确认,确认流程在 tabs.ts) */
+  closeTab(path: string): void;
+  /** 外部/文件树重命名:同步标签路径 */
+  renameTabPath(from: string, to: string, meta?: DocumentMeta | null): void;
+  /** 按库恢复标签(启动时用) */
+  restoreTabs(docs: OpenTabInput[], active: string | null): void;
+  /** 清空全部标签(切库时用) */
+  resetTabs(): void;
+  /** 更新当前激活标签与镜像字段(编辑动作走这里) */
+  patchActive(patch: TabPatch): void;
+  /** 更新指定标签(用于后台标签保存/外部同步) */
+  patchTab(path: string, patch: TabPatch): void;
+  /** 磁盘内容变化:按标签分别判定重载/冲突 */
+  applyDiskChange(path: string, content: string): void;
+  /** 冲突条「重新加载磁盘版本」:重置当前标签草稿但保持编辑态 */
+  reloadActive(content: string): void;
+  setTabDialog(d: TabDialogState | null): void;
   setMeta(meta: DocumentMeta | null): void;
   setHeadings(h: Heading[]): void;
   setRecent(arr: DocumentMeta[]): void;
@@ -221,8 +286,115 @@ function loadBindings(): Record<ShortcutAction, string> {
   return out;
 }
 
+/* ---------------- 标签:纯函数工具 ---------------- */
+
+function createTab(path: string, content: string, meta: DocumentMeta | null): DocTab {
+  return {
+    path,
+    content,
+    meta,
+    headings: [],
+    editing: false,
+    draft: content,
+    previewSource: content,
+    baseline: content,
+    lastWritten: null,
+    dirty: false,
+    saving: false,
+    saveError: '',
+    savedAt: 0,
+    conflict: null,
+  };
+}
+
+/** 标签 → 顶层镜像字段(activePath = 激活标签路径) */
+function mirrorOf(tab: DocTab | null) {
+  if (!tab) {
+    return {
+      activePath: null,
+      content: '',
+      meta: null,
+      headings: [] as Heading[],
+      editing: false,
+      draft: '',
+      previewSource: '',
+      baseline: '',
+      lastWritten: null,
+      dirty: false,
+      saving: false,
+      saveError: '',
+      savedAt: 0,
+      conflict: null,
+    };
+  }
+  return {
+    activePath: tab.path,
+    content: tab.content,
+    meta: tab.meta,
+    headings: tab.headings,
+    editing: tab.editing,
+    draft: tab.draft,
+    previewSource: tab.previewSource,
+    baseline: tab.baseline,
+    lastWritten: tab.lastWritten,
+    dirty: tab.dirty,
+    saving: tab.saving,
+    saveError: tab.saveError,
+    savedAt: tab.savedAt,
+    conflict: tab.conflict,
+  };
+}
+
+/** 更新当前激活标签 + 顶层镜像;未建标签时(测试种子态)只更新顶层字段 */
+function syncActive(s: WindMDState, patch: TabPatch): Partial<WindMDState> {
+  if (!s.activePath) return { ...patch };
+  const has = s.tabs.some((t) => t.path === s.activePath);
+  const tabs = has ? s.tabs.map((t) => (t.path === s.activePath ? { ...t, ...patch } : t)) : s.tabs;
+  return { ...patch, tabs };
+}
+
+/** 更新指定路径的标签;是当前标签时同步镜像,不是则只动标签数组 */
+function syncTab(s: WindMDState, path: string, patch: TabPatch): Partial<WindMDState> {
+  const has = s.tabs.some((t) => t.path === path);
+  if (!has) {
+    return s.activePath === path ? { ...patch } : {};
+  }
+  const tabs = s.tabs.map((t) => (t.path === path ? { ...t, ...patch } : t));
+  return s.activePath === path ? { ...patch, tabs } : { tabs };
+}
+
+const tabsStorageKey = (root: string) => `windmd-tabs:${root}`;
+
+/** 把当前标签列表按库记到 localStorage(重启后恢复) */
+function persistTabs(tabs: DocTab[], activePath: string | null): void {
+  const root = useStore.getState().vault?.root;
+  if (!root) return;
+  try {
+    localStorage.setItem(tabsStorageKey(root), JSON.stringify({ paths: tabs.map((t) => t.path), active: activePath }));
+  } catch {
+    /* 存储不可用:只影响重启恢复,不影响当前会话 */
+  }
+}
+
+/** 读取某库上次的标签列表;没有记录返回 null(与「打开了但全部关闭」区分) */
+export function readSavedTabs(root: string): SavedTabs | null {
+  try {
+    const raw = localStorage.getItem(tabsStorageKey(root));
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { paths?: unknown; active?: unknown };
+    if (!Array.isArray(data.paths)) return null;
+    const paths = data.paths.filter((p): p is string => typeof p === 'string' && p.length > 0);
+    const active = typeof data.active === 'string' ? data.active : null;
+    return { paths, active };
+  } catch {
+    return null;
+  }
+}
+
 export const useStore = create<WindMDState>((set, get) => ({
   vault: null,
+  tabs: [],
+  tabDialog: null,
   activePath: null,
   content: '',
   meta: null,
@@ -273,28 +445,139 @@ export const useStore = create<WindMDState>((set, get) => ({
     if (v) localStorage.setItem('windmd-vault', v.root);
     set({ vault: v });
   },
-  // 切文档:草稿/基准/冲突/错误全部归位到新文档。
-  // **不清 editing** —— 编辑是一种「工作模式」,连着改几篇不该每篇都重新进一次;
-  // 只有文档被关掉(path 为空)时才退回阅读态。切走前的落盘由 App 层的
-  // subscribe 负责(它拿着旧路径与旧草稿,那时 store 已是新文档)。
-  openDoc: (path, content, meta) =>
-    set((s) => ({
-      activePath: path,
-      content,
-      meta,
-      draft: content,
-      previewSource: content,
-      baseline: content,
-      lastWritten: null,
-      dirty: false,
-      saving: false,
-      saveError: '',
-      savedAt: 0,
-      conflict: null,
-      editing: path ? s.editing : false,
-    })),
-  setMeta: (meta) => set({ meta }),
-  setHeadings: (headings) => set({ headings }),
+  openDoc: (path, content, meta) => {
+    if (!path) return;
+    set((s) => {
+      const existing = s.tabs.find((t) => t.path === path);
+      if (existing) return existing.path === s.activePath ? {} : mirrorOf(existing);
+      const tab = createTab(path, content, meta);
+      return { tabs: [...s.tabs, tab], ...mirrorOf(tab) };
+    });
+    persistTabs(get().tabs, get().activePath);
+  },
+  switchTab: (path) => {
+    const tab = get().tabs.find((t) => t.path === path);
+    if (!tab || get().activePath === path) return;
+    set(mirrorOf(tab));
+    persistTabs(get().tabs, get().activePath);
+  },
+  closeTab: (path) => {
+    if (!get().tabs.some((t) => t.path === path)) return;
+    set((s) => {
+      const idx = s.tabs.findIndex((t) => t.path === path);
+      const tabs = s.tabs.filter((_, i) => i !== idx);
+      if (s.activePath !== path) return { tabs };
+      // 关闭当前标签后激活原位置右侧的标签,没有则左侧
+      const next = tabs[idx] ?? tabs[idx - 1] ?? null;
+      return { tabs, ...mirrorOf(next) };
+    });
+    persistTabs(get().tabs, get().activePath);
+  },
+  renameTabPath: (from, to, meta) => {
+    if (from === to) return;
+    let changed = false;
+    set((s) => {
+      const idx = s.tabs.findIndex((t) => t.path === from);
+      if (idx === -1) return {};
+      changed = true;
+      const tab = s.tabs[idx];
+      const nextMeta = meta ?? (tab.meta ? { ...tab.meta, path: to } : null);
+      const nextTab: DocTab = { ...tab, path: to, meta: nextMeta };
+      const tabs = s.tabs.map((t, i) => (i === idx ? nextTab : t));
+      if (s.activePath === from) return { tabs, ...mirrorOf(nextTab) };
+      return { tabs };
+    });
+    if (changed) persistTabs(get().tabs, get().activePath);
+  },
+  restoreTabs: (docs, active) => {
+    const tabs = docs.map((d) => createTab(d.path, d.content, d.meta));
+    const activeTab = tabs.find((t) => t.path === active) ?? tabs[0] ?? null;
+    set({ tabs, ...mirrorOf(activeTab) });
+    persistTabs(get().tabs, get().activePath);
+  },
+  resetTabs: () => set({ tabs: [], tabDialog: null, ...mirrorOf(null) }),
+  patchActive: (patch) => set((s) => syncActive(s, patch)),
+  patchTab: (path, patch) => set((s) => syncTab(s, path, patch)),
+  applyDiskChange: (path, content) =>
+    set((s) => {
+      const tab = s.tabs.find((t) => t.path === path);
+      if (!tab) {
+        // 兼容未建标签的种子态(测试直接写入顶层字段)
+        if (s.activePath !== path) return {};
+        if (!s.editing) {
+          if (content === s.content) return {};
+          return {
+            content,
+            draft: content,
+            previewSource: content,
+            baseline: content,
+            lastWritten: null,
+            dirty: false,
+            conflict: null,
+            headings: [],
+          };
+        }
+        const verdict = decideExternalChange(
+          { draft: s.draft, baseline: s.baseline, lastWritten: s.lastWritten, saving: s.saving },
+          content,
+        );
+        if (verdict === 'reload') {
+          return {
+            content,
+            draft: content,
+            previewSource: content,
+            baseline: content,
+            lastWritten: null,
+            dirty: false,
+            conflict: null,
+            headings: [],
+          };
+        }
+        if (verdict === 'conflict') return { conflict: { incoming: content } };
+        return {};
+      }
+      const reloadPatch: TabPatch = {
+        content,
+        draft: content,
+        previewSource: content,
+        baseline: content,
+        lastWritten: null,
+        dirty: false,
+        saving: false,
+        saveError: '',
+        conflict: null,
+        headings: [],
+      };
+      if (!tab.editing) {
+        if (content === tab.content) return {};
+        return syncTab(s, path, reloadPatch);
+      }
+      const verdict = decideExternalChange(
+        { draft: tab.draft, baseline: tab.baseline, lastWritten: tab.lastWritten, saving: tab.saving },
+        content,
+      );
+      if (verdict === 'reload') return syncTab(s, path, reloadPatch);
+      if (verdict === 'conflict') return syncTab(s, path, { conflict: { incoming: content } });
+      return {};
+    }),
+  reloadActive: (content) =>
+    set((s) => {
+      if (!s.activePath) return {};
+      return syncActive(s, {
+        content,
+        draft: content,
+        previewSource: content,
+        baseline: content,
+        lastWritten: null,
+        dirty: false,
+        saving: false,
+        saveError: '',
+        conflict: null,
+      });
+    }),
+  setTabDialog: (tabDialog) => set({ tabDialog }),
+  setMeta: (meta) => set((s) => syncActive(s, { meta })),
+  setHeadings: (headings) => set((s) => syncActive(s, { headings })),
   setRecent: (recentFiles) => set({ recentFiles }),
   toggleTheme: () => {
     // 按当前生效主题取反:即便正处于「跟随系统」,点击也落到显式值,
@@ -388,10 +671,10 @@ export const useStore = create<WindMDState>((set, get) => ({
     set({ bindings: { ...DEFAULT_BINDINGS } });
   },
 
-  /* --- 编辑:纯 setter --- */
-  setSaving: (v) => set({ saving: v }),
-  setSaveError: (msg) => set({ saveError: msg, saving: false }),
-  setConflict: (c) => set({ conflict: c }),
+  /* --- 编辑:纯 setter(同步更新激活标签记录) --- */
+  setSaving: (v) => set((s) => syncActive(s, { saving: v })),
+  setSaveError: (msg) => set((s) => syncActive(s, { saveError: msg, saving: false })),
+  setConflict: (c) => set((s) => syncActive(s, { conflict: c })),
   setAutoSave: (v) => {
     localStorage.setItem('windmd-autosave', v ? '1' : '0');
     set({ autoSave: v });
